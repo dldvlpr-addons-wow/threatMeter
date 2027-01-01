@@ -25,6 +25,22 @@ When there is no room, it opens near the center of the screen.
 - **Minimize**: only the title bar stays. Also the button left of the gear in the title bar. No effect without a title bar.
 - In combat, totals are abbreviated by the game (`12K`).
 
+## Hide a window by context
+- Window menu → **Hide this window**: tick one or more contexts. The window hides as soon as one of them applies, and comes back when none does.
+  The other windows do not change.
+- Contexts: in combat, out of combat, out of combat in an instance, not in a group, in a group, outside instances,
+  in dungeons (scenarios included), in raids, in battlegrounds, in arenas.
+- To show a window in one place only, tick all the other places. Example for raids only: outside instances, dungeons, battlegrounds, arenas.
+- **Hide completely** or **Fade to 25, 50 or 75%**: a faded window stays readable and clickable.
+- The out of combat rules wait 10 seconds after a fight, so you can read the result.
+- When its rules hide the window you are setting up, the chat gives the command that removes them: `/fm hidewhen clear <N>`.
+- `/fm toggle` shows windows hidden by their rules when no other window can be shown. They stay until you leave that context.
+- The **Visibility** options of the panel apply to all windows, on top of these rules, and always hide completely.
+
+## Send to chat
+- Window menu → **Send to chat**: sends the lines of this window to the chat you pick, with 3, 5 or 10 lines.
+  To whisper a player, use `/fm report [N] whisper <name>` (first window only).
+
 ## Bar colour
 - Window menu → **Bar colour**: class colour (default) or a colour from the colour picker. Each window keeps its own.
 

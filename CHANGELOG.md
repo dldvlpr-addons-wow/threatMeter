@@ -1,5 +1,35 @@
 # ForeverMeter
 
+## 1.19.0
+
+### New
+- **Hide in battlegrounds**: option in the panel, or `/fm hidebattleground`. Windows show again when you leave.
+- **Hide this window** (window menu): each window has its own rules. Hide it in combat, out of combat, out of combat in an instance,
+  when not in a group, in a group, outside instances, in dungeons, in raids, in battlegrounds or in arenas.
+  Hide it completely, or fade it to 25, 50 or 75%. Also `/fm hidewhen <context> [N]`, and `/fm hidewhen clear [N]` to remove the rules.
+- The "out of combat" rules wait 10 seconds after a fight, so you can read the result.
+- **Send to chat** (window menu): send the lines of that window to group, guild, party, raid, instance or say chat, with 3, 5 or 10 lines.
+- **Settings profiles** (options panel, or `/fm profile`): save your settings under a name, then load, replace or delete them. All characters share them.
+- **Tank warning**: option in the panel, or `/fm warntank`. While you tank, it warns you when another player reaches the threat threshold.
+  Off by default. It cannot work on bosses: the game hides their threat values from addons.
+- **Test mode** is now also in the options panel.
+- A short welcome message on first use shows where to find the menu and the settings.
+
+### Changed
+- `/fm toggle` in a place where a rule hides the windows now keeps them shown until you leave that place.
+- `/fm toggle` hides every window as soon as one is visible. Windows hidden by their own rules come back when their rule no longer applies.
+- The language list shows the name of each language, not only its code.
+
+### Fixed
+- Turning off **Show only in combat or in a group** while **Hide outside instances** is on now shows the windows again inside an instance.
+- Resetting the settings to their defaults now shows windows that a visibility option had hidden.
+- **Show only in combat or in a group**: a window you hide with `/fm toggle` in a group no longer comes back at every roster or zone change.
+- **Deaths**, overall session: the bar no longer shows a wrong time of death (`-1:59`).
+- Closing a window that others are attached to no longer risks an anchor error.
+- A fight without a name now shows as `Session #N` in the menus.
+- Cast sharing tries again normally in the next fight after the game has throttled its messages.
+- **Timeline**: recorded fights now survive a `/reload`.
+
 ## 1.18.2
 
 ### Changed

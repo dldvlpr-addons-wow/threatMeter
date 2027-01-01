@@ -8,7 +8,16 @@ On WoW Forever the combat log is forbidden to addons, so classic meters break.
 ForeverMeter reads Blizzard's own server-side meter (`C_DamageMeter`) and the game's threat API instead.
 Pure Lua, no libraries required.
 
-## New in 1.17.0
+## New in 1.19.0
+- **Hide in battlegrounds**: options panel or `/fm hidebattleground`.
+- **Hide this window** (window menu): per-window rules for combat, group, outside instances, dungeons, raids, battlegrounds and arenas.
+  Hide the window completely or fade it. Also `/fm hidewhen <context> [N]`.
+- **Send to chat** from the window menu, for any window.
+- **Settings profiles**: save, load, replace and delete named settings. Also `/fm profile`.
+- **Tank warning** (off by default): know when another player is about to take aggro from you. Not available on bosses.
+- Fixes: Timeline lost after `/reload`, wrong time of death in the overall session, windows coming back by themselves after `/fm toggle`.
+
+### 1.17.0
 - **Report to any channel**: `/fm report 5 guild`, `say`, `party`, `raid`, `instance` or `whisper <name>`.
   In a dungeon finder group, the report goes to instance chat by default. Works for death recaps too.
 - **Themes**: `classic`, `flat`, `glass` and `compact` set texture, font, bar height and opacity in one click.

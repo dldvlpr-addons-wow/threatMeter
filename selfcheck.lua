@@ -107,6 +107,16 @@ assert(FM.ShouldWarn({ tanking = false, pct = 92 }, 90) and not FM.ShouldWarn({ 
 assert(FM.ShouldWarn({ tanking = false, status = 1, pct = FM.STATUS_PCT[1] }, 90))
 assert(not FM.ShouldWarn({ tanking = false, status = 0, pct = FM.STATUS_PCT[0] }, 10))
 assert(not FM.ShouldWarn({ tanking = true, status = 2, pct = FM.STATUS_PCT[2] }, 10))
+do -- joueur qui tanke : poursuivant le plus haut au-dessus du seuil, ni boss (statut seul) ni joueur sans aggro
+	local tank, a, b = { tanking = true, pct = 100 }, { tanking = false, pct = 91 }, { tanking = false, pct = 97 }
+	assert(FM.TankRival({ tank, a, b }, tank, 90) == b and FM.TankRival({ tank, a, b }, tank, 98) == nil)
+	assert(FM.TankRival({ tank, a }, a, 90) == nil and FM.TankRival({ tank, a }, nil, 90) == nil)
+	assert(FM.TankRival({ tank, a }, { tanking = true, status = 3, pct = 100 }, 90) == nil)
+	assert(FM.TankRival({ tank, { tanking = false, status = 1, pct = 99 } }, tank, 90) == nil)
+end
+assert(FM.ProfileName("  Mon raid \nligne 2") == "Mon raid" and FM.ProfileName("  ") == nil and FM.ProfileName(nil) == nil)
+assert(FM.ProfileName("a|cff") == nil and FM.ProfileName(string.rep("x", 61)) == nil and FM.ProfileName(string.rep("x", 60)))
+assert(FM.LocaleName("frFR") == "Français - frFR" and FM.LocaleName("xxXX") == "xxXX")
 do -- débit de menace : stable entre deux mises à jour serveur, fenêtre glissante, base remise sur une baisse
 	local s = { t = {}, v = {} }
 	assert(FM.ThreatRate(s, 1000, 0) == 0)
@@ -244,6 +254,29 @@ Bad({ windows = { { mode = "damage", anchor = { to = 1, side = "BOTTOM" } } } },
 Bad({ windows = { { mode = "damage" }, { mode = "damage", anchor = { to = 1, side = "BOTTOM", x = 1 } } } }, "windows.2.anchor")
 Bad({ windows = { { mode = "damage", barColor = { r = 2, g = 0, b = 0 } } } }, "windows.1.barColor")
 Bad({ windows = { { mode = "damage", filter = "rare" } } }, "windows.1.filter")
+-- Contextes de masquage d'une fenêtre : clés connues, valeurs vraies, opacité bornée, copie propre
+do
+	local rules = { raid = true }
+	local out = assert(FM.ValidateSettings({ windows = { { mode = "damage", hideWhen = rules, hideAlpha = 0.5 } } })).windows[1]
+	assert(out.hideWhen ~= rules and out.hideWhen.raid and out.hideAlpha == 0.5)
+	assert(FM.ValidateSettings({ windows = { { mode = "damage", hideWhen = {} } } }).windows[1].hideWhen == nil)
+	Bad({ windows = { { mode = "damage", hideWhen = { moon = true } } } }, "windows.1.hideWhen")
+	Bad({ windows = { { mode = "damage", hideWhen = { raid = 1 } } } }, "windows.1.hideWhen")
+	Bad({ windows = { { mode = "damage", hideAlpha = 0 } } }, "windows.1.hideAlpha")
+	Bad({ windows = { { mode = "damage", hideAlpha = 0 / 0 } } }, "windows.1.hideAlpha")
+	local function Active(...)
+		local active, keys = FM.ActiveContexts(...), {}
+		for _, c in ipairs(FM.CONTEXTS) do if active[c.key] then keys[#keys + 1] = c.key end end
+		return table.concat(keys, " ")
+	end
+	assert(Active(true, false, true, true, "raid") == "combat group raid")
+	assert(Active(false, false, true, true, "party") == "nocombat instancenocombat group dungeon")
+	assert(Active(false, true, true, true, "party") == "group dungeon", "délai après combat")
+	assert(Active(false, false, false, false, "none") == "nocombat solo world")
+	assert(Active(true, false, false, true, "pvp") == "combat solo battleground" and Active(true, false, false, true, "arena") == "combat solo arena")
+	assert(Active(true, false, false, true, "scenario") == "combat solo dungeon")
+	assert(not FM.MatchesContext(nil, { raid = true }) and not FM.MatchesContext({ raid = true }, { world = true }) and FM.MatchesContext({ raid = true }, { raid = true }))
+end
 -- Habillage : couleurs, épaisseur et espacement bornés, cases booléennes
 assert(FM.ValidateSettings({ windows = { { mode = "damage" } }, bgColor = { r = 0, g = 0.5, b = 1 }, borderSize = 0, barSpacing = 6, textOutline = true, showIcons = false }))
 Bad({ windows = { { mode = "damage" } }, headerColor = { r = 0, g = 0 } }, "headerColor")

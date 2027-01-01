@@ -6,7 +6,7 @@
 Install from CurseForge or Wago with your addon manager, or manually:
 
 1. Download the latest release zip.
-2. Extract it into `World of Warcraft/_classic_beta_/Interface/AddOns/`.
+2. Extract it into `World of Warcraft/_forever_/Interface/AddOns/`.
 3. Check that the folder is named `ForeverMeter` (same name as `ForeverMeter.toc`).
 4. Restart the game. The first time, `/reload` is not enough: new textures and fonts load only at startup.
 

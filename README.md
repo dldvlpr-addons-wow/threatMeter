@@ -6,7 +6,16 @@ Pure Lua, no libraries required: one main file, a settings mirror and 11 locale 
 > **First install: restart the game once.** The game only loads new texture and font files at startup,
 > so `/reload` is not enough the first time. After an update, `/reload` is usually enough; restart if something looks missing.
 
-## What's new in 1.17.0
+## What's new in 1.19.0
+- **Hide in battlegrounds**: options panel or `/fm hidebattleground`.
+- **Hide this window** (window menu): per-window rules for combat, group, outside instances, dungeons, raids, battlegrounds and arenas.
+  Hide the window completely or fade it. Also `/fm hidewhen <context> [N]`.
+- **Send to chat** from the window menu, for any window.
+- **Settings profiles**: save, load, replace and delete named settings. Also `/fm profile`.
+- **Tank warning** (off by default): know when another player is about to take aggro from you. Not available on bosses.
+- Fixes: Timeline lost after `/reload`, wrong time of death in the overall session, windows coming back by themselves after `/fm toggle`.
+
+### 1.17.0
 - **Report channel**: `/fm report [N] guild`, `say`, `party`, `raid`, `instance` or `whisper <name>`; instance groups get the report in instance chat.
 - **Mode of any window**: `/fm mode threat 2`.
 - **New commands**: `/fm rowheight`, `/fm bgalpha`, `/fm autohide`, `/fm instanceonly`, `/fm autoreset`.
@@ -98,8 +107,10 @@ Install from CurseForge or Wago, or copy the folder into
 /fm reset | lock | unlock | toggle | options
 /fm theme [name] | texture [name] | font [name] [size] | font default
 /fm windows <1-4> | refresh <s> | scale <x> | rows <n> | width <px> | warn <%> | sound | pets | test | defaults
-/fm rowheight <n> | bgalpha <0-1> | autohide | instanceonly | autoreset
+/fm rowheight <n> | bgalpha <0-1> | autohide | instanceonly | hidebattleground | hidewhen <context> [N] | autoreset
 /fm export | import
+/fm profile [save|load|delete <name>]
+/fm warntank
 /fm lang [auto|enUS|frFR|deDE|esES|esMX|itIT|ptBR|ruRU|koKR|zhCN|zhTW]
 /fm debug   (raw C_DamageMeter values, to diagnose a display issue)
 ```
@@ -119,6 +130,7 @@ WoW Forever 1.60 writes account SavedVariables but does not read them back. Sett
 (`Mirror.lua`): the table is stored in `g_addonCategoriesCollapsed` (Blizzard_AddOnList save,
 `WTF/SavedVariables/`, read back at startup) and copied into `ForeverMeterMirror1..8` CVars (which survive
 `/reload`). If the saved data comes back empty, these copies replace it.
+The Timeline fights and the named profiles are kept in the first copy only (too large for the CVars).
 Website: https://muscalab.com/addons/forever-meter
 
 ## License

@@ -7,6 +7,8 @@ ignore:
   - wiki
   - STORE.md
   - DESCRIPTION.md
+  # Captures pour CurseForge, hors archive de l'addon.
+  - images
   - tickets
 
 manual-changelog:

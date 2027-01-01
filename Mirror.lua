@@ -4,7 +4,7 @@
 -- /reload, ni au démarrage). Ce qu'il relit, vérifié en jeu :
 --   1. WTF/SavedVariables/Blizzard_AddOnList.lua (global g_addonCategoriesCollapsed) : la
 --      table de réglages y est rangée telle quelle sous la clé HOST_KEY, sans copie. Survit au
---      /reload et à la fermeture du jeu.
+--      /reload et à la fermeture du jeu. La chronologie (CombatBreakdown.lua) y a sa propre clé.
 --   2. config-cache.wtf : les CVars enregistrées par l'addon y survivent au /reload seulement
 --      (jamais écrites sur disque). La table, réduite à ce qui diffère des défauts, y est
 --      recopiée en tranches de CHUNK caractères (4000 vérifié en jeu).
@@ -191,20 +191,28 @@ local function Host()
     return nil
 end
 
---- Range la table dans la sauvegarde hôte (référence, pas copie). false si l'hôte manque.
-function Mirror:Host(tbl)
+--- Range la table dans la sauvegarde hôte (référence, pas copie), sous `key` (HOST_KEY par défaut).
+-- nil l'en retire. false si l'hôte manque.
+function Mirror:Host(tbl, key)
     local host = Host()
     if not host then return false end
-    host[self.HOST_KEY] = tbl
+    host[key or self.HOST_KEY] = tbl
     return true
+end
+
+--- La table rangée sous `key` dans la sauvegarde hôte, ou nil.
+function Mirror:Hosted(key)
+    local host = Host()
+    local hosted = host and host[key]
+    if type(hosted) == "table" then return hosted end
+    return nil
 end
 
 --- La table sauvegardée telle quelle ; absente ou vide : la table hôte, sinon le miroir CVar.
 function Mirror:Load(saved)
     if type(saved) == "table" and next(saved) ~= nil then return saved end
-    local host = Host()
-    local hosted = host and host[self.HOST_KEY]
-    if type(hosted) == "table" and next(hosted) ~= nil then return hosted end
+    local hosted = self:Hosted(self.HOST_KEY)
+    if hosted and next(hosted) ~= nil then return hosted end
     return self:Read() or saved
 end
 

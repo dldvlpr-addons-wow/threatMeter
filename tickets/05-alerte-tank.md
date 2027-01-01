@@ -1,6 +1,6 @@
 # 05. Tank alert (another player gets close to aggro)
 
-**Status:** waiting for a need. **Type:** feature.
+**Status:** done in 1.19.0 (`/fm warntank`, off by default), to check in game. **Type:** feature.
 
 ## In other addons
 - ThreatClassic2: when the player has aggro, the alert goes off if the highest scaled % among the others

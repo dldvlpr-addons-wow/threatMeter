@@ -68,6 +68,21 @@ function FM.FindLocale(input)
 	return nil
 end
 
+-- Nom d'une langue dans cette langue, suivi du code que prend /fm lang.
+local LOCALE_NAMES = {
+	enUS = "English", enGB = "English", frFR = "Français", deDE = "Deutsch", esES = "Español", esMX = "Español",
+	itIT = "Italiano", ptBR = "Português", ruRU = "Русский", koKR = "한국어", zhCN = "简体中文", zhTW = "繁體中文",
+}
+function FM.LocaleName(code)
+	return LOCALE_NAMES[code] and LOCALE_NAMES[code] .. " - " .. code or code
+end
+
+function FM.LocaleNames()
+	local names = FM.AvailableLocales()
+	for i, code in ipairs(names) do names[i] = FM.LocaleName(code) end
+	return table.concat(names, ", ")
+end
+
 -- Remplit L : anglais, puis la langue demandée par-dessus (clés manquantes = anglais).
 -- Renvoie le code réellement appliqué.
 function FM.ApplyLocale(code)
@@ -92,9 +107,11 @@ local DEFAULTS = {
 	warnPct = 90,
 	refresh = 0.2,                        -- secondes entre deux rafraîchissements au plus, après un changement de données
 	warnSound = true,
+	warnTank = false,                     -- alerte aussi quand le joueur tanke et qu'un autre le rattrape
 	showPets = true,
 	autoHide = false,                     -- fenêtres visibles seulement en combat ou en groupe
 	instanceOnly = false,                 -- fenêtres masquées hors instance
+	hideInBattleground = false,           -- fenêtres masquées en champ de bataille
 	autoReset = false,                    -- remise à zéro à l'entrée dans une instance ou en rejoignant un groupe
 	columns = { total = true, perSecond = true, percent = true }, -- texte de droite des barres
 	locale = nil,                        -- nil = langue du client (GetLocale)
@@ -342,6 +359,16 @@ function FM.ShouldWarn(row, warnPct)
 	return (row.pct or 0) >= warnPct
 end
 
+-- Joueur qui tanke : la ligne la plus haute qui atteint le seuil, ou nil. Statut seul (boss) : pas de pourcentage, pas d'alerte.
+function FM.TankRival(list, mine, warnPct)
+	if not mine or not mine.tanking or mine.status then return nil end
+	local rival
+	for _, row in ipairs(list) do
+		if not row.tanking and not row.status and row.pct >= warnPct and (not rival or row.pct > rival.pct) then rival = row end
+	end
+	return rival
+end
+
 -- Statut UnitThreatSituation -> remplissage de barre, faute de pourcentage lisible.
 FM.STATUS_PCT = { [0] = 25, 50, 75, 100 }
 
@@ -575,7 +602,56 @@ local function ValidColor(c)
 	return true, { r = c.r, g = c.g, b = c.b }
 end
 
+-- Contextes où une fenêtre peut se masquer (cfg.hideWhen), dans l'ordre du menu. `key` : aussi l'argument de /fm hidewhen.
+FM.CONTEXTS = {
+	{ key = "combat", label = "HIDE_COMBAT" },
+	{ key = "nocombat", label = "HIDE_NO_COMBAT" },
+	{ key = "instancenocombat", label = "HIDE_INSTANCE_NO_COMBAT" },
+	{ key = "solo", label = "HIDE_SOLO" },
+	{ key = "group", label = "HIDE_GROUP" },
+	{ key = "world", label = "HIDE_WORLD" },
+	{ key = "dungeon", label = "HIDE_DUNGEON" },
+	{ key = "raid", label = "HIDE_RAID" },
+	{ key = "battleground", label = "HIDE_BATTLEGROUND" },
+	{ key = "arena", label = "HIDE_ARENA" },
+}
+FM.CONTEXT_LABELS = {}
+for _, c in ipairs(FM.CONTEXTS) do FM.CONTEXT_LABELS[c.key] = c.label end
+
+-- Contextes vrais à cet instant. afterCombat : délai de lecture après un combat, ni en combat ni hors combat.
+-- Toute instance qui n'est ni raid, ni champ de bataille, ni arène compte comme donjon (scénarios compris).
+FM.CONTEXT_ZONES = { raid = "raid", pvp = "battleground", arena = "arena" }
+-- Second retour : la clé du lieu.
+function FM.ActiveContexts(inCombat, afterCombat, inGroup, inInstance, instanceType)
+	local zone = inInstance and (FM.CONTEXT_ZONES[instanceType] or "dungeon") or "world"
+	local active = { [zone] = true }
+	active[inGroup and "group" or "solo"] = true
+	if inCombat then active.combat = true
+	elseif not afterCombat then
+		active.nocombat = true
+		active.instancenocombat = inInstance and true or nil
+	end
+	return active, zone
+end
+
+function FM.MatchesContext(rules, active)
+	for key in pairs(rules or {}) do if active[key] then return true end end
+	return false
+end
+
+function FM.ValidContexts(t)
+	if type(t) ~= "table" then return false end
+	local out = {}
+	for k, v in pairs(t) do
+		if not FM.CONTEXT_LABELS[k] or v ~= true then return false end
+		out[k] = true
+	end
+	return true, next(out) and out or nil
+end
+
 local WINDOW_FIELDS = {
+	hideWhen = FM.ValidContexts,
+	hideAlpha = function(v) return type(v) == "number" and v >= 0.1 and v <= 0.9, v end,
 	mode = function(v) return type(v) == "string" and FM.MODE_INFO[v] ~= nil, v end,
 	view = function(v) return v == "current" or v == "overall" or (type(v) == "number" and v == v and v ~= math.huge and v ~= -math.huge), v end, -- un sessionID repasse à current (InitDb)
 	rows = Bounded("rows"),
@@ -590,7 +666,8 @@ local WINDOW_FIELDS = {
 local SETTINGS_FIELDS = {
 	scale = Bounded("scale"), rows = Bounded("rows"), width = Bounded("width"), refresh = Bounded("refresh"),
 	warnPct = Bounded("warnPct"), fontSize = Bounded("fontSize"), rowHeight = Bounded("rowHeight"), bgAlpha = Bounded("bgAlpha"),
-	warnSound = Boolean, showPets = Boolean, autoHide = Boolean, autoReset = Boolean, instanceOnly = Boolean,
+	warnSound = Boolean, warnTank = Boolean, showPets = Boolean, autoHide = Boolean, autoReset = Boolean, instanceOnly = Boolean,
+	hideInBattleground = Boolean,
 	borderSize = Bounded("borderSize"), barSpacing = Bounded("barSpacing"), headerSpacing = Bounded("headerSpacing"),
 	textOutline = Boolean, showIcons = Boolean, shortNames = Boolean,
 	bgColor = ValidColor, borderColor = ValidColor, headerColor = ValidColor, titleColor = ValidColor, barBgColor = ValidColor,
@@ -642,6 +719,14 @@ function FM.ValidateSettings(t)
 		out.windows[i] = w
 	end
 	return out
+end
+
+-- Nom de profil saisi : première ligne, sans espaces autour. nil si vide, trop long ou illisible dans le chat (« | »).
+function FM.ProfileName(text)
+	local name = (text or ""):match("%S[^\r\n]*")
+	name = name and name:sub(1, 80):match("^(.-)%s*$")
+	if not name or #name > 60 or name:find("[|%c]") then return nil end
+	return name
 end
 
 -- Arguments de /fm report : "[N] [say|guild|party|raid|instance|whisper <nom>]" -> N, canal, cible.
@@ -807,6 +892,12 @@ local function AvailableSessions()
 	return DamageMeter.GetAvailableCombatSessions() or {}
 end
 
+-- Nom d'une session du client, secret possible ; absent ou vide, son numéro.
+function FM.SessionName(s)
+	if issecretvalue(s.name) or (s.name and s.name ~= "") then return s.name end
+	return string.format(L.SESSION_UNKNOWN, tostring(s.sessionID))
+end
+
 local function SessionLabel(win, session)
 	local view = win.cfg.view
 	if view == "overall" then return L.SESSION_OVERALL end
@@ -819,7 +910,7 @@ local function SessionLabel(win, session)
 		if s.sessionID == view then
 			local d = s.durationSeconds
 			-- string.format accepte un nom secret (créature, en combat), la concaténation non.
-			return string.format("%s%s", s.name, not issecretvalue(d) and d and (" (" .. FM.FormatTime(d) .. ")") or "")
+			return string.format("%s%s", FM.SessionName(s), not issecretvalue(d) and d and (" (" .. FM.FormatTime(d) .. ")") or "")
 		end
 	end
 	return string.format(L.SESSION_UNKNOWN, tostring(view))
@@ -1168,10 +1259,11 @@ end
 
 local function Layout()
 	if ForeverMeterBreakdownFrame and ForeverMeterBreakdownFrame:IsShown() then FM.SkinFrame(ForeverMeterBreakdownFrame, 0.9) end
+	-- Toutes détachées d'abord : SetPoint lève si une ancre pas encore refaite ferme une boucle.
+	for _, f in ipairs(windows) do f:ClearAllPoints() end
 	for i = 1, #db.windows do
 		local f = windows[i]
 		LayoutWindow(f, ShownRows(f), Width(f))
-		f:ClearAllPoints()
 		if f.cfg.anchor and FM.AnchorValid(db.windows, i) then
 			-- Collée à une autre fenêtre : elle suit ses déplacements et sa taille.
 			local a, p = f.cfg.anchor, ANCHOR_POINTS[f.cfg.anchor.side]
@@ -1368,8 +1460,8 @@ local function RenderMeter(win)
 			bar.left:SetText(string.format("%d. %s", index, short and FM.ShortName(src.name) or src.name))
 			local deathTime = mode == "deaths" and src.deathTimeSeconds
 			if not secret and not issecretvalue(deathTime) and deathTime then
-				-- Morts : nombre, puis instant de la (dernière) mort dans le combat.
-				bar.right:SetText(FM.FormatValue(src.totalAmount) .. " · " .. FM.FormatTime(deathTime))
+				-- Morts : nombre, puis instant de la (dernière) mort dans le combat. Le client rend -1 en vue globale : pas d'instant.
+				bar.right:SetText(FM.FormatValue(src.totalAmount) .. (deathTime >= 0 and " · " .. FM.FormatTime(deathTime) or ""))
 			else
 				bar.right:SetText(FM.FormatRow(src.totalAmount, PerSecond(win, src, session, secret), sessionTotal, secret, Columns(win)))
 			end
@@ -1406,13 +1498,16 @@ local function RenderThreat(win)
 	for _, row in ipairs(list) do if row.isPlayer then mine = row; break end end
 	-- Alerte sur sa propre ligne, même sans barre affichée (gros chiffre). Avant tout affichage :
 	-- une erreur de rendu (gros chiffre, barres) ne coupe pas le son.
-	local warn = mine and FM.ShouldWarn(mine, db.warnPct) or false
+	local rival = db.warnTank and FM.TankRival(list, mine, db.warnPct) or nil
+	local warn = rival ~= nil or FM.ShouldWarn(mine, db.warnPct)
 	if warn then
 		warnRearmAt = nil
-		if warnedGuid ~= mine.guid then
-			warnedGuid = mine.guid
-			-- Un autre addon qui alerte déjà sur la menace (MuscaUI) pose FM.externalWarning : un seul son.
-			if db.warnSound and not FM.externalWarning then PlaySound(WARN_SOUND, "Master") end
+		-- Clé distincte en tankant : perdre l'aggro juste après l'alerte rejoue le son.
+		local key = rival and "tank" or mine.guid
+		if warnedGuid ~= key then
+			warnedGuid = key
+			-- Un autre addon qui alerte déjà sur la menace (MuscaUI) pose FM.externalWarning : un seul son. Il ne couvre pas le joueur qui tanke.
+			if db.warnSound and (rival or not FM.externalWarning) then PlaySound(WARN_SOUND, "Master") end
 		end
 	elseif mine then
 		-- Réarmement après 3 s sous le seuil : une menace qui oscille autour (statut 0-1 contre un boss) ne rejoue pas le son.
@@ -1431,7 +1526,7 @@ local function RenderThreat(win)
 			SetClassIcon(bar, row.class)
 			bar.left:SetText((row.isPlayer and "> " or "") .. (db.shortNames and FM.ShortName(row.name) or row.name))
 			bar.right:SetText(row.status and StatusLabel(row) or string.format("%s  %s/s  %d%%", FM.FormatValue(row.value), FM.FormatValue(row.tps), row.pct))
-			bar.glow:SetShown(row == mine and warn)
+			bar.glow:SetShown(warn and row == (not win.cfg.onlyMe and rival or mine))
 			bar.source, bar.sourceGuid = nil, nil
 			bar:Show()
 		else
@@ -1685,9 +1780,9 @@ local function ReportLines(win, count)
 end
 
 -- Fenêtre de texte unique (copie, export, import), texte sélectionné pour un Ctrl+C.
--- `import` : bouton Importer, qui reçoit le texte de la zone de saisie.
+-- `import` : bouton (Importer, ou `buttonText`) qui reçoit le texte de la zone de saisie.
 local copyFrame
-local function ShowTextWindow(text, hint, import)
+local function ShowTextWindow(text, hint, import, buttonText)
 	if not copyFrame then
 		copyFrame = MakeWindow("ForeverMeterCopyFrame", 340, 220)
 		copyFrame:SetFrameStrata("DIALOG")
@@ -1720,7 +1815,7 @@ local function ShowTextWindow(text, hint, import)
 	copyFrame.title:SetText(hint)
 	copyFrame.import = import
 	copyFrame.scroll:SetPoint("BOTTOMRIGHT", -28, import and 32 or 6)
-	copyFrame.importButton:SetText(L.OPT_IMPORT)
+	copyFrame.importButton:SetText(buttonText or L.OPT_IMPORT)
 	copyFrame.importButton:SetShown(import ~= nil)
 	copyFrame:Show()
 	copyFrame.box:SetText(text)
@@ -1805,7 +1900,7 @@ local function MenuEntries(win)
 	}
 	for _, s in ipairs(AvailableSessions()) do
 		local id = s.sessionID
-		sessions[#sessions + 1] = { text = s.name, checked = function() return win.cfg.view == id end, func = function() SelectView(win, id); Refresh() end }
+		sessions[#sessions + 1] = { text = FM.SessionName(s), checked = function() return win.cfg.view == id end, func = function() SelectView(win, id); Refresh() end }
 	end
 	entries[#entries + 1] = { text = L.MENU_SESSION, submenu = sessions }
 	local window = { { text = L.MENU_LOCK, checkbox = true, checked = function() return win.cfg.locked == true end, func = function() win.cfg.locked = not win.cfg.locked; win.UpdateLock() end } }
@@ -1820,6 +1915,18 @@ local function MenuEntries(win)
 				win.cfg[o.key] = not win.cfg[o.key] or nil; Layout(); Refresh()
 			end }
 	end end
+	local hide = {}
+	entries[#entries + 1] = { text = L.MENU_HIDE_WHEN, submenu = hide }
+	for _, c in ipairs(FM.CONTEXTS) do
+		hide[#hide + 1] = { text = L[c.label], checkbox = true, checked = function() return win.cfg.hideWhen ~= nil and win.cfg.hideWhen[c.key] == true end,
+			func = function() FM.ToggleHideWhen(win, c.key) end }
+	end
+	hide[#hide + 1] = { divider = true }
+	hide[#hide + 1] = { text = L.HIDE_FULLY, checked = function() return win.cfg.hideAlpha == nil end, func = function() FM.SetHideAlpha(win, nil) end }
+	for _, alpha in ipairs({ 0.25, 0.5, 0.75 }) do
+		hide[#hide + 1] = { text = string.format(L.HIDE_FADE, alpha * 100), checked = function() return win.cfg.hideAlpha == alpha end,
+			func = function() FM.SetHideAlpha(win, alpha) end }
+	end
 	local columns = {}
 	entries[#entries + 1] = { text = L.OPT_COLUMNS, submenu = columns }
 	-- Première case cochée : la fenêtre prend sa propre copie du réglage commun.
@@ -1852,6 +1959,20 @@ local function MenuEntries(win)
 	entries[#entries + 1] = { divider = true }
 	-- Tableau de détail (CombatBreakdown.lua), chargé après ce fichier.
 	if NS.Breakdown then entries[#entries + 1] = { text = L.BREAKDOWN_BUTTON, func = function() NS.Breakdown.Open(win) end } end
+	-- Mêmes canaux que /fm report, chuchotement excepté (il faut un nom). Noms des canaux : ceux du client.
+	local report = { { text = L.REPORT_AUTO, func = function() FM.Report(win, FM.reportCount) end } }
+	for _, channel in ipairs({ "SAY", "GUILD", "PARTY", "RAID", "INSTANCE_CHAT" }) do
+		-- Dire : interdit aux addons hors instance
+		if channel ~= "SAY" or IsInInstance() then
+			report[#report + 1] = { text = _G[channel] or channel, func = function() FM.Report(win, FM.reportCount, channel) end }
+		end
+	end
+	report[#report + 1] = { divider = true }
+	for _, count in ipairs({ 3, 5, 10 }) do
+		report[#report + 1] = { text = string.format(L.REPORT_LINES, count), checked = function() return FM.reportCount == count end,
+			func = function() FM.reportCount = count end }
+	end
+	entries[#entries + 1] = { text = L.MENU_REPORT, submenu = report }
 	entries[#entries + 1] = { text = L.MENU_COPY, func = function() CopyWindow(win) end }
 	entries[#entries + 1] = { text = L.MENU_OPTIONS, func = function() OpenOptions() end }
 	entries[#entries + 1] = { text = L.MENU_RESET, func = ResetData }
@@ -2124,19 +2245,33 @@ end
 EnsureWindows = function()
 	for i = 1, #db.windows do
 		local f = windows[i] or NewWindow(i)
+		local kept = f.cfg == db.windows[i] and f:IsShown()
 		f.cfg = db.windows[i]
 		f.scrollOffset, f.selectedGuid, f.selectedName = 0, nil, nil
 		f.UpdateLock()
-		f:Show()
+		-- Même config et visible : rien à refaire, un /fm toggle sur place tient. Sinon la config a pu changer de frame.
+		if not kept then f.contextHidden = nil; f:Show() end
+		if testMode then f:SetAlpha(1) end
 	end
 	for i = #db.windows + 1, #windows do windows[i]:Hide() end
 	detail.owner = nil
 	detail:Hide()
+	FM.AutoShow(UnitAffectingCombat("player"))
 end
 
+-- Une fenêtre visible : tout est masqué. Sinon tout revient, sauf les fenêtres masquées par leurs règles,
+-- qui suivront en sortant du contexte ; quand toutes le sont, elles s'affichent quand même.
 local function ToggleWindows()
-	local shown = windows[1]:IsShown()
-	for i = 1, #db.windows do windows[i]:SetShown(not shown) end
+	local shown, free = false, false
+	for i = 1, #db.windows do
+		shown = shown or windows[i]:IsShown()
+		free = free or not windows[i].contextHidden
+	end
+	for i = 1, #db.windows do
+		local f = windows[i]
+		if free then f.restoreShown = not shown end
+		f:SetShown(not shown and not (free and f.contextHidden))
+	end
 	if shown then detail:Hide() end
 end
 _G.ForeverMeter_Toggle = ToggleWindows -- AddonCompartmentFunc (.toc) et Bindings.xml
@@ -2144,35 +2279,77 @@ _G.ForeverMeter_Toggle = ToggleWindows -- AddonCompartmentFunc (.toc) et Binding
 _G.ForeverMeter_Reset = function() ResetData(); Print(L.MSG_RESET) end
 _G.ForeverMeter_NextMode = function() CycleMode(windows[1], 1); Refresh() end
 
--- Affichage automatique (db.autoHide) : visible en combat ou en groupe, masqué 10 s après la fin du combat en solo.
--- Hors instance (db.instanceOnly) : masquées tout de suite, quel que soit autoHide. Sans autoHide, réaffichées à
--- l'entrée seulement si cette règle les a masquées : un masquage par /fm toggle tient en instance. Mode test : rien.
-local autoHideIn, hiddenOutside
-local function AutoShow(inCombat)
+-- Affichage automatique. Trois règles se cumulent, la plus restrictive gagne :
+--   db.autoHide : visible en combat ou en groupe, masqué 10 s après la fin du combat en solo ;
+--   db.instanceOnly et db.hideInBattleground : toutes les fenêtres, tout de suite, quel que soit autoHide ;
+--   cfg.hideWhen : contextes propres à une fenêtre, masquée ou estompée (cfg.hideAlpha).
+-- Le masquage n'agit qu'à l'entrée dans un contexte : /fm toggle sur place tient jusqu'à la sortie.
+-- Changer de lieu vers un autre lieu masqué compte comme une entrée. De même, autoHide ne réaffiche qu'au début du
+-- combat ou du groupe (FM.wasWanted), pas à chaque changement de composition.
+-- f.contextHidden : masquée par une règle ; f.ownRule : par une des siennes ; f.restoreShown : à réafficher en sortant.
+-- Mode test : rien. hideOnly : peut masquer, jamais réafficher (fin du délai après combat).
+local autoHideIn
+local function AutoShow(inCombat, hideOnly)
 	if testMode then autoHideIn = nil; return end
-	if db.instanceOnly and not IsInInstance() then
-		autoHideIn, hiddenOutside = nil, true
-		for i = 1, #db.windows do windows[i]:Hide() end
-		detail:Hide()
-		return
+	local inInstance, instanceType = IsInInstance()
+	local active, zone = FM.ActiveContexts(inCombat, FM.afterCombatIn ~= nil, IsInGroup(), inInstance, instanceType)
+	local everywhere = (db.instanceOnly and active.world) or (db.hideInBattleground and active.battleground)
+	local wanted = db.autoHide and (inCombat or IsInGroup())
+	local began = wanted and not FM.wasWanted and not hideOnly
+	if not hideOnly then FM.wasWanted = wanted end
+	if db.autoHide and not wanted and not everywhere then autoHideIn = autoHideIn or 10 else autoHideIn = nil end
+	for i = 1, #db.windows do
+		local f = windows[i]
+		local matched = FM.MatchesContext(f.cfg.hideWhen, active)
+		f:SetAlpha(matched and f.cfg.hideAlpha or 1)
+		f.ownRule = matched and not f.cfg.hideAlpha
+		local moved = f.contextZone ~= zone
+		f.contextZone = zone
+		if everywhere or f.ownRule then
+			local zoneRule = everywhere or f.cfg.hideWhen[zone] or (active.instancenocombat and f.cfg.hideWhen.instancenocombat)
+			if not f.contextHidden or (moved and zoneRule and f:IsShown()) then
+				f.contextHidden, f.restoreShown = true, f:IsShown()
+				f:Hide()
+			end
+			if began then f.restoreShown = true end
+		else
+			-- Sous autoHide, une fenêtre masquée pendant le combat profite du délai qui le suit.
+			local released = f.restoreShown
+			if db.autoHide and not wanted then released = released and FM.afterCombatIn ~= nil end
+			if not hideOnly and (began or (f.contextHidden and released)) then f:Show() end
+			f.contextHidden = nil
+		end
 	end
-	if not db.autoHide then
-		autoHideIn = nil
-		if hiddenOutside then for i = 1, #db.windows do windows[i]:Show() end end
-		hiddenOutside = nil
-		return
-	end
-	hiddenOutside = nil
-	if inCombat or IsInGroup() then
-		autoHideIn = nil
-		for i = 1, #db.windows do windows[i]:Show() end
-	else
-		autoHideIn = autoHideIn or 10
-	end
+	if detail.owner and not detail.owner:IsShown() then detail:Hide() end
 end
--- Après un changement de réglage (panneau, commande, import) : sans masquage automatique, tout réapparaît.
-local function ApplyVisibility()
-	if db.autoHide or db.instanceOnly then AutoShow(UnitAffectingCombat("player")) else for i = 1, #db.windows do windows[i]:Show() end end
+FM.AutoShow = AutoShow -- pour EnsureWindows, défini plus haut
+-- Après un changement de réglage : tout réapparaît (ou la fenêtre `only` seule), puis les règles s'appliquent.
+-- `only` affichée malgré une règle globale (/fm toggle) : changer ses propres règles ne la remasque pas.
+local function ApplyVisibility(only)
+	local forced = only and only.contextHidden and only:IsShown()
+	for i = 1, #db.windows do
+		if not only or windows[i] == only then
+			windows[i].contextHidden = nil
+			windows[i]:Show()
+		end
+	end
+	AutoShow(UnitAffectingCombat("player"))
+	if forced and only.contextHidden and not only.ownRule then only:Show() end
+end
+
+-- Bascule un contexte de la fenêtre ; « clear » les retire tous. Table absente quand aucun contexte n'est coché.
+-- La fenêtre peut disparaître aussitôt, avec le menu qui retire la règle : le chat dit comment la retrouver.
+function FM.ToggleHideWhen(win, context)
+	local rules = win.cfg.hideWhen or {}
+	if context == "clear" then wipe(rules) else rules[context] = not rules[context] or nil end
+	win.cfg.hideWhen = next(rules) and rules or nil
+	ApplyVisibility(win)
+	if win.ownRule then Print(string.format(L.MSG_HIDDEN_NOW, win.index, win.index)) end
+end
+function FM.SetHideAlpha(win, alpha)
+	win.cfg.hideAlpha = alpha
+	ApplyVisibility(win)
+	if win.ownRule then Print(string.format(L.MSG_HIDDEN_NOW, win.index, win.index)) end
 end
 
 -- Remise à zéro automatique (db.autoReset) : entrée dans une autre instance que la dernière, ou passage de solo à groupe.
@@ -2253,6 +2430,14 @@ events:SetScript("OnUpdate", function(_, elapsed)
 			needsRedraw = true
 		end
 	end
+	-- Avant autoHideIn : AutoShow le relancerait pour 10 s s'il venait d'expirer.
+	if FM.afterCombatIn then
+		FM.afterCombatIn = FM.afterCombatIn - elapsed
+		if FM.afterCombatIn <= 0 then
+			FM.afterCombatIn = nil
+			AutoShow(UnitAffectingCombat("player"), true)
+		end
+	end
 	if autoHideIn then
 		autoHideIn = autoHideIn - elapsed
 		if autoHideIn <= 0 then
@@ -2290,8 +2475,10 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2)
 		-- WoW Forever ne relit pas la SavedVariables de compte : Mirror.lua fournit les replis.
 		ForeverMeterDB = NS.Mirror:Load(ForeverMeterDB) or {}
 		db = ForeverMeterDB
+		FM.firstRun = next(db) == nil       -- aucun réglage sauvegardé : accueil au premier écran chargé
 		InitDb()
 		NS.Mirror.IGNORE.forbidden = true   -- journal de diagnostic, recréé à chaque session
+		NS.Mirror.IGNORE.profiles = true    -- trop gros pour les CVars : gardés par la table hôte seulement
 		NS.Mirror:Watch(db, DEFAULTS)
 		EnsureWindows()
 		ApplyLanguage()
@@ -2309,10 +2496,12 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2)
 		AutoReset()
 		AutoShow(UnitAffectingCombat("player"))
 	elseif event == "PLAYER_REGEN_DISABLED" then
+		FM.afterCombatIn = nil
 		AutoShow(true)
 	elseif event == "PLAYER_REGEN_ENABLED" then
 		warnedGuid = nil
 		pollUntil = GetTime() + 3 -- les montants peuvent rester secrets un court instant après le combat
+		FM.afterCombatIn = 10 -- le temps de lire le résultat avant qu'une règle « hors combat » masque
 		AutoShow(false)
 		Refresh()
 		if openOptionsAfterCombat then
@@ -2324,6 +2513,7 @@ events:SetScript("OnEvent", function(_, event, arg1, arg2)
 		AutoReset(arg1 or arg2) -- isInitialLogin, isReloadingUi
 		AutoShow(UnitAffectingCombat("player"))
 		Refresh()
+		if FM.firstRun then FM.firstRun = nil; Print(L.WELCOME) end
 	elseif event == "ZONE_CHANGED_NEW_AREA" then
 		AutoShow(UnitAffectingCombat("player")) -- changement de zone sans écran de chargement
 	elseif event == "DAMAGE_METER_RESET" then
@@ -2383,6 +2573,8 @@ local function Report(win, count, channel, target)
 	if not lines then Print(err); return end
 	SendLines(lines, channel, target)
 end
+FM.Report = Report      -- menu de la fenêtre, construit plus haut
+FM.reportCount = 5      -- lignes envoyées depuis le menu, pour la session
 
 -- Report des sorts de la source ouverte dans le panneau de détail : clic droit sur son titre.
 local function ReportDetail(count)
@@ -2457,11 +2649,19 @@ local function Debug(win)
 	Print("debug : joueur absent de la session")
 end
 
-local function ResetSettings()
+-- Vide les réglages (défauts, import, profil chargé) en gardant les profils enregistrés.
+function FM.WipeSettings()
+	local profiles = db.profiles
 	wipe(db)
+	db.profiles = profiles
+end
+
+local function ResetSettings()
+	FM.WipeSettings()
 	InitDb()
 	EnsureWindows()
 	ApplyLanguage()
+	ApplyVisibility()
 end
 
 -- Panneau d'options (construit plus bas) : relu à l'affichage et après un import.
@@ -2474,27 +2674,33 @@ local function RefreshOptions()
 	refreshing = false
 end
 
--- Export : réglages sérialisés (format du miroir), sans le journal de diagnostic.
-local function ExportSettings()
+-- Réglages sérialisés (format du miroir), sans le journal de diagnostic ni les profils.
+function FM.SettingsText()
 	local copy = {}
-	for k, v in pairs(db) do if k ~= "forbidden" then copy[k] = v end end
-	ShowTextWindow(NS.Mirror.Serialize(copy), L.COPY_HINT, nil)
+	for k, v in pairs(db) do if k ~= "forbidden" and k ~= "profiles" then copy[k] = v end end
+	-- Combat précis affiché : propre à la session de jeu, InitDb le ramène à « current » au chargement.
+	copy.windows = {}
+	for i, cfg in ipairs(db.windows) do
+		local window = {}
+		for k, v in pairs(cfg) do window[k] = v end
+		if type(window.view) == "number" then window.view = "current" end
+		copy.windows[i] = window
+	end
+	return NS.Mirror.Serialize(copy)
 end
 
--- Import d'une chaîne collée par n'importe qui : taille bornée, aucune exécution, tout validé avant d'appliquer.
+local function ExportSettings() ShowTextWindow(FM.SettingsText(), L.COPY_HINT, nil) end
+
+-- Remplace les réglages par ceux du texte, tout validé avant. false si le texte est refusé (motif affiché).
 -- pcall : une clé numérique « nan » ferait lever l'affectation dans Deserialize.
-local function ImportSettings(text)
-	-- Trim par indices : un motif « ^%s*(.-)%s*$ » serait quadratique sur une longue chaîne d'espaces.
-	text = text or ""
-	local first = text:find("%S")
-	text = first and text:sub(first, text:match(".*()%S")) or ""
+function FM.ApplySettingsText(text)
 	local ok, parsed = false, nil
 	if #text <= NS.Mirror.SLOTS * NS.Mirror.CHUNK then ok, parsed = pcall(NS.Mirror.Deserialize, text) end
 	local clean, bad = nil, "?"
 	if ok and parsed then clean, bad = FM.ValidateSettings(parsed) end
 	-- bad vient de la chaîne collée : codes « | » neutralisés et longueur bornée avant affichage.
-	if not clean then Print(string.format(L.MSG_IMPORT_INVALID, (tostring(bad or "?"):gsub("|", "||"):sub(1, 60)))); return end
-	wipe(db)
+	if not clean then Print(string.format(L.MSG_IMPORT_INVALID, (tostring(bad or "?"):gsub("|", "||"):sub(1, 60)))); return false end
+	FM.WipeSettings()
 	for k, v in pairs(clean) do db[k] = v end
 	InitDb()
 	EnsureWindows()
@@ -2505,11 +2711,84 @@ local function ImportSettings(text)
 	ApplyVisibility()
 	RefreshOptions()
 	NS.Mirror:Flush()
+	return true
+end
+
+-- Import d'une chaîne collée par n'importe qui : taille bornée, aucune exécution, tout validé avant d'appliquer.
+local function ImportSettings(text)
+	-- Trim par indices : un motif « ^%s*(.-)%s*$ » serait quadratique sur une longue chaîne d'espaces.
+	text = text or ""
+	local first = text:find("%S")
+	text = first and text:sub(first, text:match(".*()%S")) or ""
+	if not FM.ApplySettingsText(text) then return end
 	copyFrame:Hide()
 	Print(L.MSG_IMPORTED)
 end
 
 local function OpenImport() ShowTextWindow("", L.IMPORT_HINT, ImportSettings) end
+
+-- Profils nommés : db.profiles[nom] = réglages sérialisés, comme un export. Communs à tous les personnages.
+function FM.ProfileList()
+	local names = {}
+	for name in pairs(db.profiles or {}) do names[#names + 1] = name end
+	table.sort(names)
+	return names
+end
+
+-- Nom saisi -> profil enregistré (casse exacte d'abord, sinon libre), ou nil.
+function FM.FindProfile(text)
+	local wanted = FM.ProfileName(text)
+	if not wanted then return nil end
+	if db.profiles and db.profiles[wanted] then return wanted end
+	for _, name in ipairs(FM.ProfileList()) do if name:lower() == wanted:lower() then return name end end
+	return nil
+end
+
+-- Profil identique aux réglages actuels, ou nil.
+function FM.CurrentProfile()
+	local text = db.profiles and FM.SettingsText()
+	for _, name in ipairs(FM.ProfileList()) do if db.profiles[name] == text then return name end end
+	return nil
+end
+
+function FM.SaveProfile(text)
+	local name = FM.ProfileName(text)
+	if not name then Print(L.MSG_PROFILE_NAME); return false end
+	-- Même nom à la casse près : ce profil est remplacé, et le message le dit.
+	local existing = FM.FindProfile(name)
+	name = existing or name
+	db.profiles = db.profiles or {}
+	db.profiles[name] = FM.SettingsText()
+	Print(string.format(existing and L.MSG_PROFILE_REPLACED or L.MSG_PROFILE_SAVED, name))
+	RefreshOptions()
+	return true
+end
+
+function FM.LoadProfile(name)
+	if FM.ApplySettingsText(db.profiles[name]) then Print(string.format(L.MSG_PROFILE_LOADED, name)) end
+end
+
+function FM.DeleteProfile(name)
+	db.profiles[name] = nil
+	Print(string.format(L.MSG_PROFILE_DELETED, name))
+	RefreshOptions()
+end
+
+function FM.ProfileEntries()
+	local entries = { { text = L.PROFILE_NEW, func = function()
+		ShowTextWindow("", L.PROFILE_NAME_HINT, function(text) if FM.SaveProfile(text) then copyFrame:Hide() end end, L.PROFILE_SAVE)
+	end } }
+	local names = FM.ProfileList()
+	if names[1] then entries[2] = { divider = true } end
+	for _, name in ipairs(names) do
+		entries[#entries + 1] = { text = name, submenu = {
+			{ text = L.PROFILE_LOAD, func = function() FM.LoadProfile(name) end },
+			{ text = L.PROFILE_REPLACE, func = function() FM.SaveProfile(name) end },
+			{ text = L.PROFILE_DELETE, func = function() FM.DeleteProfile(name) end },
+		} }
+	end
+	return entries
+end
 
 -- Nombre de fenêtres, borné ; retirées par la fin.
 local function SetWindowCount(n)
@@ -2575,7 +2854,7 @@ local function OptionChoice(parent, key, x, y, entries, current)
 end
 local PaintThemeButton   -- repeint par les curseurs : taille de police, hauteur et opacité font passer à « Custom »
 
--- Cases du panneau, /fm autohide et /fm instanceonly : désactivé, les fenêtres masquées réapparaissent.
+-- Cases du panneau, /fm autohide, /fm instanceonly et /fm hidebattleground : désactivé, les fenêtres masquées réapparaissent.
 local function SetAutoHide(v)
 	db.autoHide = v
 	ApplyVisibility()
@@ -2583,6 +2862,23 @@ end
 local function SetInstanceOnly(v)
 	db.instanceOnly = v
 	ApplyVisibility()
+end
+function FM.SetHideInBattleground(v)
+	db.hideInBattleground = v
+	ApplyVisibility()
+end
+
+-- Mode test : données factices dans toutes les fenêtres, affichées quelles que soient les règles de masquage.
+function FM.ToggleTest()
+	testMode = not testMode
+	if testMode then
+		autoHideIn = nil
+		for i = 1, #db.windows do windows[i].contextHidden, windows[i].ownRule = nil, nil; windows[i]:SetAlpha(1); windows[i]:Show() end
+	else
+		ApplyVisibility()
+	end
+	Print(string.format(L.MSG_TEST, testMode and L.WORD_ON or L.WORD_OFF))
+	RefreshOptions() -- /fm test, panneau ouvert
 end
 
 local function OptionSlider(parent, key, x, y, bound, get, set)
@@ -2607,7 +2903,7 @@ local function OptionSlider(parent, key, x, y, bound, get, set)
 	s:SetScript("OnValueChanged", function(_, v)
 		v = math.floor(v / step + 0.5) * step
 		Paint(v)
-		if not refreshing then set(v); Layout(); Refresh(); if PaintThemeButton then PaintThemeButton() end end
+		if not refreshing then set(v); Layout(); Refresh(); if PaintThemeButton then PaintThemeButton(); FM.PaintProfileButton() end end
 	end)
 	-- SetValue ne déclenche rien si la valeur ne change pas : peindre explicitement.
 	refreshers[#refreshers + 1] = function() s:SetValue(get()); Paint(get()) end
@@ -2637,10 +2933,14 @@ local function MediaEntries(kind, key)
 	return entries
 end
 
+function FM.LanguageLabel()
+	return db.locale and FM.LocaleName(db.locale) or "auto (" .. FM.LocaleName(GetLocale()) .. ")"
+end
+
 local function LanguageEntries()
-	local entries = { { text = "auto (" .. GetLocale() .. ")", checked = function() return db.locale == nil end, func = function() db.locale = nil; ApplyLanguage(); ApplyOption() end } }
+	local entries = { { text = "auto (" .. FM.LocaleName(GetLocale()) .. ")", checked = function() return db.locale == nil end, func = function() db.locale = nil; ApplyLanguage(); ApplyOption() end } }
 	for _, code in ipairs(FM.AvailableLocales()) do
-		entries[#entries + 1] = { text = code, checked = function() return db.locale == code end, func = function() db.locale = code; ApplyLanguage(); ApplyOption() end }
+		entries[#entries + 1] = { text = FM.LocaleName(code), checked = function() return db.locale == code end, func = function() db.locale = code; ApplyLanguage(); ApplyOption() end }
 	end
 	return entries
 end
@@ -2665,19 +2965,20 @@ do
 
 	-- Page principale : comportement. L'aspect visuel est sur la sous-page Habillage.
 	OptionLabel(p, "OPT_SECTION_GENERAL", LEFT, -50, true)
-	OptionChoice(p, "OPT_LANG", LEFT, -78, LanguageEntries, function() return db.locale or ("auto (" .. GetLocale() .. ")") end)
+	OptionChoice(p, "OPT_LANG", LEFT, -78, LanguageEntries, FM.LanguageLabel)
 	OptionSlider(p, "OPT_SCALE", LEFT, -128, "scale", function() return db.scale end, function(v) db.scale = v end)
 	OptionSlider(p, "OPT_REFRESH", LEFT, -186, "refresh", function() return db.refresh end, function(v) db.refresh = v end)
 
 	OptionLabel(p, "OPT_SECTION_THREAT", LEFT, -258, true)
 	OptionSlider(p, "OPT_WARN", LEFT, -286, "warnPct", function() return db.warnPct end, function(v) db.warnPct = v end)
 	OptionCheck(p, "OPT_SOUND", LEFT, -342, function() return db.warnSound end, function(v) db.warnSound = v end)
-	OptionCheck(p, "OPT_PETS", LEFT, -372, function() return db.showPets end, function(v) db.showPets = v end)
+	OptionCheck(p, "OPT_WARN_TANK", LEFT, -372, function() return db.warnTank end, function(v) db.warnTank = v end)
+	OptionCheck(p, "OPT_PETS", LEFT, -402, function() return db.showPets end, function(v) db.showPets = v end)
 
-	OptionLabel(p, "OPT_COLUMNS", LEFT, -420, true)
-	OptionCheck(p, "OPT_COL_TOTAL", LEFT, -446, function() return db.columns.total end, function(v) db.columns.total = v end)
-	OptionCheck(p, "OPT_COL_PER_SECOND", LEFT, -476, function() return db.columns.perSecond end, function(v) db.columns.perSecond = v end)
-	OptionCheck(p, "OPT_COL_PERCENT", LEFT, -506, function() return db.columns.percent end, function(v) db.columns.percent = v end)
+	OptionLabel(p, "OPT_COLUMNS", LEFT, -444, true)
+	OptionCheck(p, "OPT_COL_TOTAL", LEFT, -468, function() return db.columns.total end, function(v) db.columns.total = v end)
+	OptionCheck(p, "OPT_COL_PER_SECOND", LEFT, -498, function() return db.columns.perSecond end, function(v) db.columns.perSecond = v end)
+	OptionCheck(p, "OPT_COL_PERCENT", LEFT, -528, function() return db.columns.percent end, function(v) db.columns.percent = v end)
 
 	-- Mêmes chemins que /fm windows, /fm rows et /fm width.
 	OptionLabel(p, "OPT_SECTION_WINDOWS", RIGHT, -50, true)
@@ -2691,7 +2992,10 @@ do
 	OptionLabel(p, "OPT_SECTION_VISIBILITY", RIGHT, -298, true)
 	OptionCheck(p, "OPT_AUTO_HIDE", RIGHT, -324, function() return db.autoHide end, SetAutoHide)
 	OptionCheck(p, "OPT_INSTANCE_ONLY", RIGHT, -354, function() return db.instanceOnly end, SetInstanceOnly)
-	OptionCheck(p, "OPT_AUTO_RESET", RIGHT, -384, function() return db.autoReset end, function(v) db.autoReset = v end)
+	OptionCheck(p, "OPT_HIDE_BATTLEGROUND", RIGHT, -384, function() return db.hideInBattleground end, FM.SetHideInBattleground)
+	OptionCheck(p, "OPT_AUTO_RESET", RIGHT, -414, function() return db.autoReset end, function(v) db.autoReset = v end)
+	OptionCheck(p, "OPT_TEST", RIGHT, -444, function() return testMode end, FM.ToggleTest)
+	FM.PaintProfileButton = OptionChoice(p, "OPT_PROFILE", RIGHT, -492, FM.ProfileEntries, function() return FM.CurrentProfile() or L.OPT_THEME_CUSTOM end)
 
 	-- Rangée de boutons du bas : le cadre des réglages (Blizzard_SettingsPanel.xml) offre environ 600 px de haut.
 	local function PanelButton(key, x, y, onClick)
@@ -2839,6 +3143,19 @@ SlashCmdList.FOREVERMETER = function(input)
 		Print(string.format("%s : %g", L.OPT_BG_ALPHA, db.bgAlpha))
 	elseif cmd == "autohide" then SetAutoHide(not db.autoHide); Print(L.OPT_AUTO_HIDE .. " : " .. (db.autoHide and L.WORD_ON or L.WORD_OFF))
 	elseif cmd == "instanceonly" then SetInstanceOnly(not db.instanceOnly); Print(L.OPT_INSTANCE_ONLY .. " : " .. (db.instanceOnly and L.WORD_ON or L.WORD_OFF))
+	elseif cmd == "hidebattleground" then FM.SetHideInBattleground(not db.hideInBattleground); Print(L.OPT_HIDE_BATTLEGROUND .. " : " .. (db.hideInBattleground and L.WORD_ON or L.WORD_OFF))
+	elseif cmd == "hidewhen" then
+		-- /fm hidewhen <contexte|clear> [N] : fenêtre N, la première par défaut
+		local label = modeName and FM.CONTEXT_LABELS[modeName]
+		if not (label or modeName == "clear") or modeWindow < 1 or modeWindow > #db.windows then
+			local keys = {}
+			for i, c in ipairs(FM.CONTEXTS) do keys[i] = c.key end
+			Print("/fm hidewhen " .. table.concat(keys, "/") .. "/clear [1-" .. #db.windows .. "]")
+			return
+		end
+		FM.ToggleHideWhen(windows[modeWindow], modeName)
+		local rules = windows[modeWindow].cfg.hideWhen
+		Print(string.format("%s (%d) : %s", label and L.MENU_HIDE_WHEN .. " : " .. L[label] or L.MENU_HIDE_WHEN, modeWindow, rules and (not label or rules[modeName]) and L.WORD_ON or L.WORD_OFF))
 	elseif cmd == "autoreset" then db.autoReset = not db.autoReset; Print(L.OPT_AUTO_RESET .. " : " .. (db.autoReset and L.WORD_ON or L.WORD_OFF))
 	elseif cmd == "debug" then
 		local ok, err = pcall(Debug, first)
@@ -2849,11 +3166,10 @@ SlashCmdList.FOREVERMETER = function(input)
 		Print(L.MSG_RESET)
 	elseif cmd == "warn" and num then db.warnPct = FM.Clamp("warnPct", num); Print(string.format(L.MSG_WARN, db.warnPct))
 	elseif cmd == "sound" then db.warnSound = not db.warnSound; Print(string.format(L.MSG_SOUND, db.warnSound and L.WORD_ON or L.WORD_OFF))
+	elseif cmd == "warntank" then db.warnTank = not db.warnTank; Print(L.OPT_WARN_TANK .. " : " .. (db.warnTank and L.WORD_ON or L.WORD_OFF))
 	elseif cmd == "pets" then db.showPets = not db.showPets; Print(string.format(L.MSG_PETS, db.showPets and L.WORD_SHOWN or L.WORD_HIDDEN))
 	elseif cmd == "test" then
-		testMode = not testMode
-		if testMode then for i = 1, #db.windows do windows[i]:Show() end else ApplyVisibility() end
-		Print(string.format(L.MSG_TEST, testMode and L.WORD_ON or L.WORD_OFF))
+		FM.ToggleTest()
 	elseif cmd == "texture" then
 		local list = FM.MediaList("statusbar")
 		local name = FM.FindMedia(list, arg)
@@ -2895,18 +3211,32 @@ SlashCmdList.FOREVERMETER = function(input)
 		end
 	elseif cmd == "lang" then
 		if arg == "" then
-			Print(string.format(L.MSG_LANG, db.locale or ("auto (" .. GetLocale() .. ")")))
-			Print(string.format(L.MSG_LANG_LIST, table.concat(FM.AvailableLocales(), ", ")))
+			Print(string.format(L.MSG_LANG, FM.LanguageLabel()))
+			Print(string.format(L.MSG_LANG_LIST, FM.LocaleNames()))
 			return
 		end
 		local code = FM.FindLocale(arg)
 		if arg:lower() ~= "auto" and not code then
-			Print(string.format(L.MSG_LANG_LIST, table.concat(FM.AvailableLocales(), ", ")))
+			Print(string.format(L.MSG_LANG_LIST, FM.LocaleNames()))
 			return
 		end
 		db.locale = code
-		local applied = ApplyLanguage()
-		Print(string.format(L.MSG_LANG, db.locale or ("auto (" .. applied .. ")")))
+		ApplyLanguage()
+		Print(string.format(L.MSG_LANG, FM.LanguageLabel()))
+	elseif cmd == "profile" then
+		-- /fm profile [save|load|delete <nom>] : liste sans argument ou nom inconnu
+		local action, text = arg:match("^(%S*)%s*(.-)$")
+		action = action:lower()
+		local name = action ~= "save" and FM.FindProfile(text)
+		if action == "save" then FM.SaveProfile(text)
+		elseif action == "load" and name then FM.LoadProfile(name)
+		elseif action == "delete" and name then FM.DeleteProfile(name)
+		else
+			local names = FM.ProfileList()
+			Print(string.format(L.MSG_PROFILE_LIST, names[1] and table.concat(names, ", ") or "-"))
+			Print("/fm profile save/load/delete X")
+		end
+		return
 	elseif cmd == "defaults" then
 		ResetSettings()
 		Print(L.MSG_DEFAULTS)

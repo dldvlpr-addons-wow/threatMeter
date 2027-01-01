@@ -94,12 +94,14 @@ end
 
 local queue = {}
 local failureShown = false
+local retries = 0
 local sender = CreateFrame("Frame")
 sender:Hide()
 
 -- Échec d'envoi : le reste de la file est abandonné, le joueur prévenu une fois jusqu'au prochain envoi réussi.
 local function Fail(reason)
 	wipe(queue)
+	retries = 0
 	sender:Hide()
 	if failureShown then return end
 	failureShown = true
@@ -137,7 +139,6 @@ local function ClockOffset() return clockOffset or (GetServerTime() - GetTime())
 -- Identifiant de départ tiré au hasard : après un /reload de l'expéditeur, ses nouveaux morceaux
 -- ne se mêlent pas à un message resté incomplet chez les autres.
 local messageID = math.random(999)
-local retries = 0
 local elapsed = 0
 sender:SetScript("OnUpdate", function(self, delta)
 	elapsed = elapsed + delta
@@ -156,6 +157,7 @@ sender:SetScript("OnUpdate", function(self, delta)
 		if retries > MAX_RETRIES then Fail(result) end
 	elseif result == NOT_IN_GROUP then
 		wipe(queue)
+		retries = 0
 		self:Hide()
 	else
 		-- Envoi refusé (messages bloqués sur le royaume ou en instance) : le reste du combat est abandonné.
@@ -187,7 +189,7 @@ local function Send(segment)
 	local chunks = compressed and FM.SplitChunks(C_EncodingUtil.EncodeBase64(compressed), CHUNK_SIZE) or {}
 	if #chunks == 0 or #chunks > MAX_CHUNKS then Fail("encode"); return end
 	-- File encore pleine (messages bloqués depuis plusieurs combats) : les combats en attente cèdent la place au dernier.
-	if #queue + #chunks > MAX_QUEUE then wipe(queue) end
+	if #queue + #chunks > MAX_QUEUE then wipe(queue); retries = 0 end
 	messageID = messageID % 999 + 1
 	for i, chunk in ipairs(chunks) do
 		queue[#queue + 1] = { channel = channel, text = messageID .. ":" .. i .. ":" .. #chunks .. ":" .. chunk }

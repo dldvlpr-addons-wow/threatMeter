@@ -9,7 +9,7 @@ NKThreat 2.18.0 and ThreatMeter 0.7.4. Their facts are their authors' claims, no
 | 02 | [AbbreviateNumbers on a secret](02-abbreviatenumbers-secret.md) | To check in game | Low: fallback already in place |
 | 03 | [Pull aggro bar](03-barre-pull-aggro.md) | Waiting for a need | Not observed |
 | 04 | [Threat on the focus](04-menace-focus.md) | Waiting for a need | Not observed |
-| 05 | [Tank alert](05-alerte-tank.md) | Waiting for a need | Not observed |
+| 05 | [Tank alert](05-alerte-tank.md) | Done in 1.19.0, to check in game | Asked by the owner |
 | 06 | [Threat on nameplates and multiple targets](06-menace-nameplates.md) | Waiting for a need | ThreatClassic2 #125, 7 comments |
 | 07 | [One-click taunt](07-taunt-un-clic.md) | Rejected | Out of scope for a meter |
 | 08 | [Damage per target](08-degats-par-cible.md) | To check in game | Blizzard forums, 32/11/6 likes |

@@ -17,12 +17,23 @@ local function Obj(kind)
 		if k == "SetHeight" then return function(self, v) self.h = v end end
 		if k == "SetBackdropColor" then return function(self, _, _, _, a) self.bgAlpha = a end end
 		if k == "GetWidth" then return function(self) return self.w end end
+		if k == "SetAlpha" then return function(self, a) self.alpha = a end end
 		if k == "GetHeight" then return function(self) return self.h end end
 		if k == "GetLeft" then return function(self) return self.l or 0 end end
 		if k == "GetRight" then return function(self) return (self.l or 0) + (self.w or 260) end end
 		if k == "GetTop" then return function(self) return self.t or 0 end end
 		if k == "GetBottom" then return function(self) return (self.t or 0) - (self.h or 100) end end
-		if k == "SetPoint" then return function(self, ...) self.point = { ... } end end
+		if k == "ClearAllPoints" then return function(self) self.point = nil end end
+		-- Comme le client, refuse une ancre qui dépend de la frame elle-même.
+		if k == "SetPoint" then return function(self, ...)
+			local to = select(2, ...)
+			while type(to) == "table" do
+				if to == self then error("Cannot anchor to a region dependent on it") end
+				local p = rawget(to, "point")
+				to = p and p[2]
+			end
+			self.point = { ... }
+		end end
 		if k == "GetNormalTexture" then return function(self) self.tex = self.tex or Obj("Texture"); return self.tex end end
 		if k == "GetHighlightTexture" then return function(self) self.hl = self.hl or Obj("Texture"); return self.hl end end
 		if k == "GetPoint" then return function() return "CENTER", nil, "CENTER", 10, 20 end end
@@ -257,6 +268,13 @@ do
 	assert(not w1.title.text:find("(!)", 1, true), "titre rétabli : " .. w1.title.text)
 end
 testClock, testThreat, testTanking = nil, nil, true
+-- Joueur qui tanke, party1 à 95 % : alerte seulement avec l'option, halo sur le poursuivant ; perdre l'aggro rejoue le son.
+ForeverMeterFrame2.cfg.mode = "damage"; sounds = 0; Fire("PLAYER_TARGET_CHANGED"); Tick()
+assert(sounds == 0 and not w1.bars[2].glow.shown, "alerte tank désactivée par défaut")
+slash("warntank"); Tick(); Tick()
+assert(sounds == 1 and w1.bars[2].glow.shown and not w1.bars[1].glow.shown, "alerte tank : " .. sounds)
+testTanking = false; Tick(); assert(sounds == 2, "aggro perdue : " .. sounds); testTanking = true
+slash("warntank"); ForeverMeterFrame2.cfg.mode = "threat"; Tick()
 -- Cible boss : barres en statut seul, sans chiffres ; alerte au statut 1 ; « indisponible » si le statut est secret aussi.
 testBoss, sounds = true, 0; Fire("PLAYER_TARGET_CHANGED"); Tick()
 assert(not w1.title.text:find("indisponible") and w1.bars[1].left.text == "> Moi" and w1.bars[1].right.text == "aggro" and w1.bars[2].right.text == "au-dessus du tank" and sounds == 0,
@@ -324,6 +342,10 @@ end
 ForeverMeterFrame2.cfg.mode = "damage"
 slash("mode deaths")
 assert(w1.bars[1].right.text == "2.0k · 0:42", w1.bars[1].right.text)
+-- Vue globale : le client rend -1, pas d'instant.
+for _, s in ipairs(session.combatSources) do if s.deathTimeSeconds == 42 then s.deathTimeSeconds = -1; Tick(); assert(w1.bars[1].right.text == "2.0k", w1.bars[1].right.text); s.deathTimeSeconds = 42 end end
+Tick(); assert(w1.bars[1].right.text == "2.0k · 0:42")
+assert(FM.SessionName({ sessionID = 7, name = "" }) == string.format(NS.L.SESSION_UNKNOWN, "7") and FM.SessionName({ sessionID = 7, name = "Ogre" }) == "Ogre", "session sans nom")
 slash("report 2")
 slash("debug")
 slash("lang enUS")
@@ -440,6 +462,17 @@ do
 	assert(#addonMessages == 2 and addonMessages[1].text:match("^%d+:1:2:cbor") and addonMessages[1].channel == "PARTY", "envoi en morceaux")
 	local sent = encoded[#encoded]
 	assert(sent.g == "Player-player" and sent.b == 5000 and sent.c[1] == 300 and sent.c[3] == 1000 and sent.c[4] == 1, "lancers envoyés")
+	-- Abandon pour limite de débit : le combat suivant retrouve ses 50 essais.
+	do
+		local send, sentCount, messages = C_ChatInfo.SendAddonMessage, #addonMessages, DEFAULT_CHAT_FRAME.AddMessage
+		C_ChatInfo.SendAddonMessage = function() return 3 end
+		DEFAULT_CHAT_FRAME.AddMessage = function() end
+		NS.Sync.Send(segment); for _ = 1, 51 do NS.Sync.sender.scripts.OnUpdate(NS.Sync.sender, 1) end
+		NS.Sync.Send(segment); NS.Sync.sender.scripts.OnUpdate(NS.Sync.sender, 1)
+		C_ChatInfo.SendAddonMessage, DEFAULT_CHAT_FRAME.AddMessage = send, messages
+		for _ = 1, 5 do NS.Sync.sender.scripts.OnUpdate(NS.Sync.sender, 1) end
+		assert(#addonMessages == sentCount + 2, "essais remis à zéro après un abandon")
+	end
 	-- Réception des lancers d'un autre joueur, morceaux dans le désordre ; affichés quand il est la source suivie.
 	local payload = FM.BuildSyncPayload("Player-party1", { { t = 5, spellID = 2 } }, 5000)
 	local chunks = FM.SplitChunks(C_EncodingUtil.EncodeBase64(C_EncodingUtil.CompressString(C_EncodingUtil.SerializeCBOR(payload))), 240)
@@ -523,6 +556,35 @@ do
 	assert(#ForeverMeterTimelineDB == 1 and ForeverMeterTimelineDB[1].sessionName == "Ogre", "combat sauvegardé")
 	Record("PLAYER_ENTERING_WORLD")
 	assert(ForeverMeterTimelineDB == nil and #NS.Breakdown.Segments == count + 1, "combat repris")
+	-- WoW Forever ne relit pas ForeverMeterTimelineDB : reprise depuis la table hôte, une seule fois.
+	g_addonCategoriesCollapsed = {}
+	Record("PLAYER_LOGOUT"); ForeverMeterTimelineDB = nil
+	local before = #NS.Breakdown.Segments
+	Record("PLAYER_ENTERING_WORLD")
+	local after = #NS.Breakdown.Segments
+	assert(after > before and next(g_addonCategoriesCollapsed) == nil, "combat repris depuis la table hôte")
+	Record("PLAYER_ENTERING_WORLD"); assert(#NS.Breakdown.Segments == after, "combat repris une seule fois")
+	-- Reprise manquée (sessions vides au chargement) : la sauvegarde survit à la déconnexion suivante.
+	Record("PLAYER_LOGOUT"); ForeverMeterTimelineDB = nil
+	local kept, realSessions = #g_addonCategoriesCollapsed.ForeverMeterTimeline, C_DamageMeter.GetAvailableCombatSessions
+	local live = {}
+	for i, segment in ipairs(NS.Breakdown.Segments) do live[i] = segment end
+	wipe(NS.Breakdown.Segments)
+	C_DamageMeter.GetAvailableCombatSessions = function() return {} end
+	Record("PLAYER_ENTERING_WORLD"); Record("PLAYER_LOGOUT"); ForeverMeterTimelineDB = nil
+	C_DamageMeter.GetAvailableCombatSessions = realSessions
+	assert(kept > 0 and #g_addonCategoriesCollapsed.ForeverMeterTimeline == kept, "sauvegarde en attente gardée")
+	-- Connexions répétées sans reprise : sauvegarde bornée à 40 combats.
+	local waiting = g_addonCategoriesCollapsed.ForeverMeterTimeline
+	local many = {}
+	for i = 1, 60 do many[i] = waiting[1] end
+	g_addonCategoriesCollapsed.ForeverMeterTimeline = many
+	Record("PLAYER_LOGOUT"); ForeverMeterTimelineDB = nil
+	assert(#g_addonCategoriesCollapsed.ForeverMeterTimeline == 40, "sauvegarde bornée")
+	g_addonCategoriesCollapsed.ForeverMeterTimeline = waiting
+	Record("PLAYER_ENTERING_WORLD"); assert(#NS.Breakdown.Segments == kept, "reprise au chargement suivant")
+	wipe(NS.Breakdown.Segments); for i, segment in ipairs(live) do NS.Breakdown.Segments[i] = segment end
+	g_addonCategoriesCollapsed = nil
 	-- /reload en plein combat : combat sauvegardé, rouvert au chargement tant que le combat dure.
 	Record("DAMAGE_METER_RESET")
 	testClock, testCombat = 220, true; Record("PLAYER_REGEN_DISABLED"); Record("UNIT_SPELLCAST_SUCCEEDED", "player", "c5", 1)
@@ -608,6 +670,18 @@ w2.menuButton.scripts.OnClick(w2.menuButton)
 Call("Soins"); assert(db.windows[2].mode == "heal" and w2.title.text:find("Soins"))
 Call("Ogre"); assert(db.windows[2].view == 12 and w2.title.text:find("Ogre"), w2.title.text)
 Call("Global"); assert(db.windows[2].view == "overall")
+-- Envoyer au chat : fenêtre du menu, canal et nombre de lignes choisis
+do
+	local sent, realSend = {}, SendChatMessage
+	local realApi = C_ChatInfo and C_ChatInfo.SendChatMessage
+	local function Send(msg, channel) sent[#sent + 1] = channel .. " " .. msg end
+	SendChatMessage = Send; if realApi then C_ChatInfo.SendChatMessage = Send end
+	assert(Entry("GUILD").parent == "Envoyer au chat" and Entry("5 lignes")[3]() and not Entry("3 lignes")[3]())
+	Call("3 lignes"); assert(FM.reportCount == 3); FM.reportCount = 1
+	Call("GUILD"); assert(#sent == 2 and sent[1]:find("^GUILD") and sent[1]:find("Soins"), tostring(sent[1]))
+	FM.reportCount = 5
+	SendChatMessage = realSend; if realApi then C_ChatInfo.SendChatMessage = realApi end
+end
 -- Copier en texte : en-tête et une ligne par source ; en combat (secret) rien ne s'ouvre
 Call("Copier en texte"); local copy = ForeverMeterCopyFrame
 assert(copy.shown and copy.box.text:find("^ForeverMeter") and copy.box.text:find("\n1%. Moi") and copy.box.text:find("\n2%. "), copy.box.text)
@@ -732,6 +806,14 @@ assert(db.windows[1].anchor == nil, "pas de boucle 1->2->1")
 slash("windows 3"); assert(db.windows[3].anchor.to == 2)
 w1.menuButton.scripts.OnClick(w1.menuButton); Call("Fermer cette fenêtre")
 assert(#db.windows == 2 and db.windows[1].anchor == nil and db.windows[1].point[1] == "BOTTOMLEFT" and db.windows[2].anchor.to == 1, "décrochée et index décalé")
+-- 3 collée à 1, 2 collée à 3 : fermer la 1 inverse les ancres (1 collée à 2), sans boucle en cours de route.
+slash("windows 3")
+db.windows[3].anchor, db.windows[2].anchor = nil, nil
+db.windows[3].anchor = { to = 1, side = "BOTTOM" }; slash("scale 1")
+db.windows[2].anchor = { to = 3, side = "BOTTOM" }; slash("scale 1")
+assert(w2.point[2] == ForeverMeterFrame3 and ForeverMeterFrame3.point[2] == w1, "ancres de départ")
+w1.menuButton.scripts.OnClick(w1.menuButton); Call("Fermer cette fenêtre")
+assert(#db.windows == 2 and db.windows[1].anchor.to == 2 and w1.point[2] == w2 and w2.point[2] == UIParent, "ancres inversées")
 slash("windows 1"); slash("windows 2") -- w2 recréée, collée sous w1
 
 -- Événements restants
@@ -992,5 +1074,165 @@ do
 	instance = false; Fire("ZONE_CHANGED_NEW_AREA"); assert(not ForeverMeterFrame.shown, "sortie sans chargement : masqué")
 	slash("instanceonly"); assert(db.instanceOnly == false and ForeverMeterFrame.shown, "désactivé : réaffiché")
 	IsInInstance = function() return false end
+end
+-- Masquer en champ de bataille : masqué en entrant, réaffiché en sortant, sans effet en donjon
+do
+	local kind = "none"
+	IsInInstance = function() return kind ~= "none", kind end
+	local function Enter(k) kind = k; Fire("PLAYER_ENTERING_WORLD", false, false) end
+	slash("hidebattleground"); assert(db.hideInBattleground and ForeverMeterFrame.shown, "hors champ de bataille : affiché")
+	Enter("party"); assert(ForeverMeterFrame.shown, "donjon : affiché")
+	Enter("pvp"); assert(not ForeverMeterFrame.shown, "champ de bataille : masqué")
+	Fire("PLAYER_REGEN_DISABLED"); assert(not ForeverMeterFrame.shown, "combat en champ de bataille : reste masqué")
+	Fire("PLAYER_REGEN_ENABLED")
+	Enter("none"); assert(ForeverMeterFrame.shown, "sortie : réaffiché")
+	slash("toggle"); Enter("party"); assert(not ForeverMeterFrame.shown, "masquage manuel tenu")
+	slash("toggle"); Enter("none")
+	slash("autohide"); ForeverMeterFrame:Hide(); slash("autohide")
+	assert(ForeverMeterFrame.shown, "autohide coupé, règle de zone active : réaffiché")
+	Enter("pvp"); slash("hidebattleground")
+	assert(db.hideInBattleground == false and ForeverMeterFrame.shown, "désactivé : réaffiché")
+	slash("toggle"); Fire("PLAYER_REGEN_DISABLED"); assert(not ForeverMeterFrame.shown, "option coupée sur place : masquage manuel tenu")
+	Fire("PLAYER_REGEN_ENABLED"); Enter("none"); slash("toggle"); slash("hidebattleground")
+	slash("toggle"); Enter("pvp"); Enter("none"); assert(not ForeverMeterFrame.shown, "masqué à la main avant : reste masqué en sortant")
+	slash("toggle"); Enter("pvp"); assert(not ForeverMeterFrame.shown)
+	slash("defaults"); assert(not db.hideInBattleground and ForeverMeterFrame.shown, "réglages par défaut en champ de bataille : réaffiché")
+	slash("toggle"); Enter("none"); assert(not ForeverMeterFrame.shown, "après défauts : masquage manuel tenu")
+	slash("toggle")
+	IsInInstance = function() return false end
+end
+-- Masquage par fenêtre (cfg.hideWhen) : chaque fenêtre suit ses contextes, sans toucher aux autres
+do
+	local kind, said, chatFrame = "none", {}, DEFAULT_CHAT_FRAME.AddMessage
+	DEFAULT_CHAT_FRAME.AddMessage = function(_, m) said[#said + 1] = m end
+	IsInInstance = function() return kind ~= "none", kind end
+	local function Enter(k) kind = k; Fire("PLAYER_ENTERING_WORLD", false, false) end
+	local function Wait(s) eventsFrame.scripts.OnUpdate(eventsFrame, s) end
+	local function Combat(on) testCombat = on; Fire(on and "PLAYER_REGEN_DISABLED" or "PLAYER_REGEN_ENABLED") end
+	Combat(false); Wait(11)
+	slash("windows 2")
+	local w2 = ForeverMeterFrame2
+	local function Shown(a, b, message) assert((w1.shown and true or false) == a and (w2.shown and true or false) == b, message .. " : " .. tostring(w1.shown) .. "/" .. tostring(w2.shown)) end
+	Shown(true, true, "départ")
+	slash("hidewhen raid 2"); assert(db.windows[2].hideWhen.raid and not db.windows[1].hideWhen)
+	Enter("party"); Shown(true, true, "donjon")
+	Enter("raid"); Shown(true, false, "raid : fenêtre 2 seule")
+	-- Bascule : la fenêtre masquée par sa règle ne revient pas avec les autres, mais suit en sortant
+	slash("toggle"); Shown(false, false, "tout masqué")
+	slash("toggle"); Shown(true, false, "retour sans la fenêtre 2")
+	Enter("none"); Shown(true, true, "sortie du raid")
+	Enter("raid"); slash("toggle"); Enter("none"); Shown(false, false, "masqué à la main en raid : tient en sortant")
+	slash("toggle"); Shown(true, true, "bascule : tout revient")
+	-- Toutes masquées par leurs règles : la bascule les affiche, et les événements suivants ne les remasquent pas
+	slash("hidewhen raid"); Enter("raid"); Shown(false, false, "deux règles")
+	slash("toggle"); Fire("GROUP_ROSTER_UPDATE"); Combat(true); Shown(true, true, "affichage forcé tenu")
+	Combat(false); slash("toggle"); Shown(false, false, "remasqué"); Enter("none"); Shown(true, true, "aperçu puis sortie : réaffiché")
+	slash("hidewhen clear"); slash("hidewhen clear 2"); assert(not db.windows[1].hideWhen and not db.windows[2].hideWhen)
+	-- Hors combat : 10 s pour lire le résultat, annulées par un nouveau combat
+	Combat(true); slash("hidewhen nocombat 2"); Shown(true, true, "en combat")
+	Combat(false); Wait(6); Shown(true, true, "délai de lecture")
+	Combat(true); Wait(6); Combat(false); Wait(6); Shown(true, true, "délai repris à zéro")
+	Wait(5); Shown(true, false, "délai écoulé")
+	-- Règle qui s'applique sur-le-champ : le chat donne la commande de retour
+	slash("hidewhen clear 2"); Shown(true, true, "règles retirées"); said = {}
+	slash("hidewhen nocombat 2"); assert(said[1]:find("hidewhen clear 2", 1, true), said[1])
+	slash("hidewhen clear 2")
+	-- Estomper : visible à l'opacité choisie, 1 hors contexte ; le mode test remet tout à 1
+	slash("hidewhen combat 2"); db.windows[2].hideAlpha = 0.5
+	Combat(true); Shown(true, true, "estompée"); assert(w2.alpha == 0.5 and w1.alpha == 1, "opacité")
+	slash("test"); assert(w2.alpha == 1); slash("test"); assert(w2.alpha == 0.5)
+	Combat(false); assert(w2.alpha == 1, "opacité rendue")
+	db.windows[2].hideAlpha = nil
+	-- Avec autoHide, seul : masquée pendant le combat, lisible ensuite, masquée au bout de 10 s
+	inGroup = false; slash("autohide"); Wait(11); Shown(false, false, "autohide seul")
+	Combat(true); Shown(true, false, "autohide en combat"); Combat(false); Shown(true, true, "délai après combat"); Wait(11); Shown(false, false, "délai écoulé")
+	Combat(true); slash("toggle"); Combat(false); Shown(false, false, "tout masqué à la main : tient après le combat"); Wait(11)
+	slash("autohide"); inGroup = true; Shown(true, true, "autohide coupé"); slash("hidewhen clear 2")
+	-- Menu : cases et opacité ; fermeture d'une fenêtre : la règle suit sa configuration, pas le cadre
+	w2.menuButton.scripts.OnClick(w2.menuButton, "LeftButton")
+	local entries = {}
+	for _, e in ipairs(LAST_MENU) do if e.parent == NS.L.MENU_HIDE_WHEN then entries[#entries + 1] = e end end
+	assert(#entries == #FM.CONTEXTS + 5, #entries)
+	entries[9][4](); assert(db.windows[2].hideWhen.battleground and entries[9][3]())
+	entries[#FM.CONTEXTS + 4][4](); assert(db.windows[2].hideAlpha == 0.5 and entries[#FM.CONTEXTS + 4][3]())
+	entries[#FM.CONTEXTS + 2][4](); assert(db.windows[2].hideAlpha == nil)
+	Enter("pvp"); Shown(true, false, "champ de bataille, fenêtre 2")
+	local previous = db.windows[1]; db.windows[1], db.windows[2] = db.windows[2], previous
+	slash("windows 1"); assert(not w1.shown, "règle appliquée au cadre qui reprend la configuration")
+	Enter("none"); assert(w1.shown); slash("hidewhen clear")
+	-- Affichage forcé : perdu en changeant de lieu masqué, tenu à l'ajout d'une fenêtre
+	slash("hidewhen world"); slash("hidebattleground"); assert(not w1.shown)
+	slash("toggle"); assert(w1.shown); Enter("pvp"); assert(not w1.shown, "affichée dehors, masquée en champ de bataille")
+	slash("toggle"); Fire("GROUP_ROSTER_UPDATE"); assert(w1.shown, "affichage forcé tenu sur place")
+	said = {}; slash("hidewhen clear"); for _, m in ipairs(said) do assert(not m:find("hidewhen clear", 1, true), "règle globale : pas de conseil inutile") end
+	slash("hidebattleground"); Enter("raid"); slash("hidewhen raid"); slash("toggle"); slash("windows 2")
+	Shown(true, true, "ajout : affichage forcé tenu"); slash("hidewhen clear")
+	-- Changer la règle d'une fenêtre ne réaffiche pas l'autre
+	w1:Hide(); slash("hidewhen arena 2"); Shown(false, true, "autre fenêtre intacte"); w1:Show(); slash("hidewhen clear 2")
+	-- Fin du délai après combat : ne réaffiche pas une fenêtre masquée à la main, même en groupe
+	slash("autohide"); Combat(true); Combat(false); slash("toggle"); Wait(11); Shown(false, false, "masquage manuel tenu après le délai")
+	slash("autohide")
+	-- autoHide en groupe : le masquage manuel tient aux changements de composition et de zone, pas au groupe suivant
+	slash("autohide"); inGroup = true; Fire("GROUP_ROSTER_UPDATE"); Shown(true, true, "autohide en groupe")
+	slash("toggle"); Fire("GROUP_ROSTER_UPDATE"); Enter("party"); Combat(true); Combat(false); Shown(false, false, "masquage manuel tenu en groupe")
+	inGroup = false; Enter("none"); Wait(11); inGroup = true; Fire("GROUP_ROSTER_UPDATE"); Shown(true, true, "nouveau groupe : réaffiché")
+	-- Groupe rejoint pendant qu'une règle masque : réaffiché en sortant du contexte
+	inGroup = false; Fire("GROUP_ROSTER_UPDATE"); slash("hidebattleground"); Wait(11); Shown(false, false, "seul"); Enter("pvp")
+	inGroup = true; Fire("GROUP_ROSTER_UPDATE"); Shown(false, false, "champ de bataille"); Enter("none"); Shown(true, true, "sortie en groupe")
+	slash("hidebattleground"); slash("autohide")
+	-- « Hors combat en instance » est une règle de lieu : un affichage forcé dehors ne tient pas à l'entrée
+	Wait(11); slash("hidewhen world"); slash("hidewhen instancenocombat"); slash("hidewhen world 2"); slash("hidewhen instancenocombat 2"); Shown(false, false, "dehors")
+	slash("toggle"); Shown(true, true, "forcé dehors"); Enter("party"); Shown(false, false, "entrée en instance")
+	Enter("none"); slash("hidewhen clear"); slash("hidewhen clear 2")
+	-- Affichage forcé sous une règle globale : changer une règle propre sans rapport ne remasque pas
+	slash("instanceonly"); Shown(false, false, "hors instance"); slash("toggle"); slash("hidewhen raid"); Shown(true, true, "affichage forcé tenu")
+	slash("hidewhen world"); Shown(false, true, "règle propre : masquée"); slash("hidewhen clear"); slash("instanceonly"); Shown(true, true, "règles retirées")
+	-- Mode test : ni délai de masquage en cours, ni fenêtre recréée estompée
+	inGroup = false; slash("autohide"); slash("test"); Wait(11); Shown(true, true, "mode test : délai annulé")
+	w2.alpha = 0.5; slash("windows 1"); slash("windows 2"); assert(w2.alpha == 1, "mode test : opaque")
+	slash("test"); slash("autohide"); inGroup = true; slash("windows 1"); Enter("none")
+	said = {}; slash("hidewhen moon"); slash("hidewhen raid 3"); slash("hidewhen raid 0"); assert(#said == 3 and not db.windows[1].hideWhen, "argument inconnu : aide")
+	IsInInstance = function() return false end
+	DEFAULT_CHAT_FRAME.AddMessage = chatFrame
+end
+-- Accueil : une fois, sans réglage sauvegardé seulement.
+do
+	local said, chatFrame = 0, DEFAULT_CHAT_FRAME.AddMessage
+	DEFAULT_CHAT_FRAME.AddMessage = function(_, m) if m:find(NS.L.WELCOME, 1, true) then said = said + 1 end end
+	local function Load() Fire("ADDON_LOADED", "ForeverMeter"); db = ForeverMeterDB; Fire("PLAYER_ENTERING_WORLD"); Fire("PLAYER_ENTERING_WORLD") end
+	Load(); assert(said == 0, "joueur existant : pas d'accueil")
+	local host, cvarApi = g_addonCategoriesCollapsed, C_CVar
+	g_addonCategoriesCollapsed, C_CVar, ForeverMeterDB = nil, nil, nil
+	Load(); assert(said == 1, "premier lancement : un accueil, " .. said)
+	slash("defaults"); Load(); assert(said == 1, "après /fm defaults : pas d'accueil")
+	g_addonCategoriesCollapsed, C_CVar = host, cvarApi
+	DEFAULT_CHAT_FRAME.AddMessage = chatFrame
+end
+-- Profils : enregistrés, chargés, conservés par defaults et import, absents de l'export et des CVars.
+do
+	local said, chatFrame = {}, DEFAULT_CHAT_FRAME.AddMessage
+	DEFAULT_CHAT_FRAME.AddMessage = function(_, m) said[#said + 1] = m end
+	local function Menu(text) for _, e in ipairs(FM.ProfileEntries()) do if e.text == text then return e end end end
+	db.warnPct = 77; slash("profile save Mon Raid"); assert(db.profiles["Mon Raid"] and FM.CurrentProfile() == "Mon Raid")
+	db.warnPct = 60; assert(FM.CurrentProfile() == nil); slash("profile save solo")
+	slash("profile save SOLO"); assert(not db.profiles.SOLO and said[#said]:find("remplacé", 1, true), "même nom : remplacé et annoncé")
+	slash("profile load mon raid"); assert(db.warnPct == 77 and db.profiles.solo and FM.CurrentProfile() == "Mon Raid", "profil chargé, casse libre")
+	db.windows[1].view = 12; assert(FM.CurrentProfile() == "Mon Raid" and db.windows[1].view == 12, "combat affiché : profil toujours reconnu"); db.windows[1].view = "current"
+	slash("defaults"); assert(db.warnPct == 90 and db.profiles.solo, "defaults garde les profils")
+	slash("export"); local exported = ForeverMeterCopyFrame.box.text; assert(not exported:find("profiles", 1, true), "export sans profils")
+	slash("import"); ForeverMeterCopyFrame.box.text = exported; ForeverMeterCopyFrame.importButton.scripts.OnClick(); assert(db.profiles.solo, "import garde les profils")
+	NS.Mirror:Flush(); for name, value in pairs(cvars) do assert(not value:find("profiles", 1, true), name) end
+	Menu("solo").submenu[1].func(); assert(db.warnPct == 60, "menu : charger")
+	db.warnPct = 61; Menu("solo").submenu[2].func(); db.warnPct = 90; slash("profile load solo"); assert(db.warnPct == 61, "menu : remplacer")
+	FM.ProfileEntries()[1].func(); ForeverMeterCopyFrame.box.text = " a|b "; ForeverMeterCopyFrame.importButton.scripts.OnClick()
+	assert(ForeverMeterCopyFrame.shown and not db.profiles["a|b"], "nom refusé, fenêtre gardée")
+	ForeverMeterCopyFrame.box.text = " Donjon\n"; ForeverMeterCopyFrame.importButton.scripts.OnClick()
+	assert(db.profiles.Donjon and not ForeverMeterCopyFrame.shown, "enregistré depuis la fenêtre")
+	-- Profil abîmé : refusé, réglages intacts
+	db.profiles.Donjon = "MIR1;warnPct=n999"; slash("profile load Donjon"); assert(db.warnPct == 61 and #db.windows >= 1, "profil invalide refusé")
+	Menu("solo").submenu[3].func(); slash("profile delete Donjon"); slash("profile delete MON RAID")
+	assert(next(db.profiles) == nil and #FM.ProfileEntries() == 1, "profils supprimés")
+	said = {}; slash("profile load absent"); assert(#said == 2, "profil inconnu : liste et aide")
+	DEFAULT_CHAT_FRAME.AddMessage = chatFrame
 end
 print("uicheck OK")

@@ -233,6 +233,8 @@ local function CloseSegment()
 	if not ok then geterrorhandler()(err) end
 end
 
+-- Clé de la chronologie dans la table hôte du miroir : WoW Forever ne relit pas ForeverMeterTimelineDB (Mirror.lua).
+local TIMELINE_HOST_KEY = NS.Mirror.HOST_KEY .. "Timeline"
 local ForgetSessions -- défini avec l'état de la fenêtre : oublie les combats choisis, effacés par un reset
 local recorder = CreateFrame("Frame")
 for _, event in ipairs({ "PLAYER_ENTERING_WORLD", "PLAYER_REGEN_DISABLED", "PLAYER_REGEN_ENABLED", "ENCOUNTER_START", "ENCOUNTER_END",
@@ -248,19 +250,31 @@ recorder:SetScript("OnEvent", function(_, event, ...)
 	if event == "PLAYER_LOGOUT" then
 		-- /reload en combat : le combat en cours est sauvegardé fermé, rouvert au chargement si le combat dure encore.
 		if openSegment then openSegment.stop, openSegment.openAtLogout = GetTime(), true end
-		-- Erreur signalée, sauvegarde précédente gardée : une panne ici ne doit pas effacer la chronologie.
+		-- Sauvegarde encore présente : sa reprise n'a pas eu lieu (liste des sessions vide au chargement). Gardée devant les nouveaux combats.
+		local pending = ForeverMeterTimelineDB or NS.Mirror:Hosted(TIMELINE_HOST_KEY)
 		local ok, saved = pcall(FM.SavableSegments, segments, Meter.AvailableSessions())
-		if ok then ForeverMeterTimelineDB = saved else geterrorhandler()(saved) end
+		if ok then
+			if type(pending) == "table" then
+				for i, segment in ipairs(pending) do table.insert(saved, i, segment) end
+				while #saved > MAX_SEGMENTS do table.remove(saved, 1) end
+			end
+			ForeverMeterTimelineDB = saved
+			NS.Mirror:Host(saved, TIMELINE_HOST_KEY)
+		else
+			geterrorhandler()(saved)
+		end
 	elseif event == "PLAYER_ENTERING_WORLD" then
 		-- Sortie d'instance en pleine rencontre : ENCOUNTER_END peut ne jamais arriver.
 		encounterActive = false
 		if not UnitAffectingCombat("player") then CloseSegment() end
 		-- Reprise des combats d'avant le /reload, placés avant ceux enregistrés depuis. Liste des sessions
 		-- encore vide (client pas prêt) : la sauvegarde est gardée pour le prochain chargement d'écran.
-		local sessions = ForeverMeterTimelineDB and Meter.AvailableSessions()
+		local saved = ForeverMeterTimelineDB or NS.Mirror:Hosted(TIMELINE_HOST_KEY)
+		local sessions = saved and Meter.AvailableSessions()
 		if sessions and #sessions > 0 then
-			local restored = FM.RestorableSegments(ForeverMeterTimelineDB, sessions, GetTime())
+			local restored = FM.RestorableSegments(saved, sessions, GetTime())
 			ForeverMeterTimelineDB = nil
+			NS.Mirror:Host(nil, TIMELINE_HOST_KEY)
 			for _, segment in ipairs(segments) do restored[#restored + 1] = segment end
 			wipe(segments)
 			for i = math.max(1, #restored - MAX_SEGMENTS + 1), #restored do segments[#segments + 1] = restored[i] end
